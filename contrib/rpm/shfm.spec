@@ -27,7 +27,7 @@
 %global _lto_cflags %{nil}
 
 Name:           shfm
-Version:        0.7.3
+Version:        0.7.4
 Release:        1%{?dist}
 Summary:        Terminal file manager for local, MTP, network and cloud files, with encrypted vaults
 License:        GPL-3.0-or-later AND MIT
@@ -142,6 +142,10 @@ make -C contrib/desktop-integration DESTDIR=%{buildroot} SHFM=%{_bindir}/shfm in
 %{_datadir}/xdg-desktop-portal/portals/shfm.portal
 
 %changelog
+* Thu Dec 31 2026 Massimo Cavalleri <massimo.cavalleri@gmail.com> - 0.7.4-1
+- Copying from an NFS export works again: it failed with "xid did not match". Symlinks on NFS are followed.
+- shfm as a file dialog: files to open or upload can be chosen on SMB, NFS, SFTP, MTP and cloud sources too, through a temporary read-only copy.
+
 * Mon Oct 26 2026 Massimo Cavalleri <massimo.cavalleri@gmail.com> - 0.7.3-1
 - A folder that cannot be opened (permission denied) now offers u to unlock it (adding the user's r and x, restorable with Ctrl+R), e to list it as root without changing it, and Esc to go back to the folder the user came from.
 
