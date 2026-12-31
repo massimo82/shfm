@@ -91,6 +91,9 @@ tar -xzf %{SOURCE2} -C ..
 cp -an ../llama-go-%{llamago}/. third_party/llama-go/
 rm -rf third_party/llama-go/llama.cpp
 cp -a ../llama.cpp-%{llamacpp} third_party/llama-go/llama.cpp
+# Go 1.27.5 refuses to link with a folder holding .spec files (it takes them
+# for GCC's): llama.cpp's, for its own RPM packages, aren't needed
+rm -f third_party/llama-go/llama.cpp/.devops/*.spec
 cp third_party/llama-go/LICENSE llama-go.LICENSE
 cp third_party/llama-go/llama.cpp/LICENSE llama.cpp.LICENSE
 

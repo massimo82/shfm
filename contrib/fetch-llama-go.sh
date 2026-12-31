@@ -36,4 +36,7 @@ fetch "https://github.com/ggml-org/llama.cpp/archive/$LLAMA_CPP.tar.gz" "$LLAMA_
 cp -an "$tmp/llama-go-$LLAMA_GO"/. "$dest"/
 rm -rf "$dest/llama.cpp"
 mv "$tmp/llama.cpp-$LLAMA_CPP" "$dest/llama.cpp"
+# Go 1.27.5 refuses to link with a folder holding .spec files (it takes them
+# for GCC's): llama.cpp's, for its own RPM packages, aren't needed
+rm -f "$dest"/llama.cpp/.devops/*.spec
 echo "llama-go and llama.cpp fetched into $dest"

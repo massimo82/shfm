@@ -1515,6 +1515,7 @@ git clone --recursive https://github.com/tcpipuk/llama-go "$UP"
 git -C "$UP" checkout 992bbf8
 git -C "$UP" submodule update --init --recursive
 rm -rf "$UP/.git" "$UP/llama.cpp/.git"
+rm -f "$UP"/llama.cpp/.devops/*.spec   # Go 1.27.5+ refuses to link with them there
 cp -an "$UP"/. third_party/llama-go/ && rm -rf "$UP"
 (cd third_party/llama-go && CMAKE_BUILD_PARALLEL_LEVEL=8 BUILD_TYPE=vulkan make libbinding.a)
 #    (about 5 minutes with 8 jobs; cmake builds serially unless told otherwise)
@@ -1767,6 +1768,7 @@ llama-go's Go/C++ wrapper but will fail at the final link step with
    git -C "$UP" checkout 992bbf8
    git -C "$UP" submodule update --init --recursive
    rm -rf "$UP/.git" "$UP/llama.cpp/.git"
+   rm -f "$UP"/llama.cpp/.devops/*.spec   # Go 1.27.5+ refuses to link with them there
    cp -an "$UP"/. third_party/llama-go/ && rm -rf "$UP"
    cd third_party/llama-go
    make libbinding.a                    # CPU only
