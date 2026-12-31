@@ -46,9 +46,11 @@ import (
 //   - Saving several files: the current folder, with a confirmation if
 //     some of them would replace existing files.
 //
-// Only local folders can be chosen: the application needs a path it can
-// still open once shfm, and with it any FUSE mount of a network source,
-// is gone.
+// The application needs a path it can still open once shfm, and with it any
+// FUSE mount of a network source, is gone. Files to open are therefore
+// copied from a source without local paths (see pickcopy.go); folders, and
+// where to save, can only be local: what the application writes there
+// would never reach the source.
 
 // pickerState is the file chooser request being answered.
 type pickerState struct {
@@ -56,6 +58,8 @@ type pickerState struct {
 	filter  int               // index in req.Filters, -1 for none
 	choices map[string]string // current value of each of req.Choices, by ID
 	reply   *pick.Reply       // set once the user has chosen
+	copying bool              // files chosen on a remote source are being copied
+	copyDir string            // where to; "" if there's no such copy
 }
 
 // PickReply returns the user's choice, once shfm run as a file chooser has
@@ -246,6 +250,10 @@ func entryByName(p *Pane, name string) (vfs.Entry, bool) {
 // pickAccept is the pick-accept key.
 func (m *Model) pickAccept() {
 	p := m.activePane()
+	if m.pickNeedsCopy(p) {
+		m.pickAcceptRemote(p)
+		return
+	}
 	dir, ok := m.pickDir(p)
 	if !ok {
 		return
@@ -321,6 +329,10 @@ func (m *Model) pickActivateFile(e vfs.Entry) {
 	case req.Mode == pick.ModeOpen && !req.Directory:
 		if req.Multiple && p.Selected[e.Name] {
 			m.pickAccept() // the file is part of the selection: take it all
+			return
+		}
+		if m.pickNeedsCopy(p) {
+			m.pickCopy(p, []vfs.Entry{e})
 			return
 		}
 		if dir, ok := m.pickDir(p); ok {

@@ -99,6 +99,7 @@ func main() {
 	}
 
 	m := ui.New(cfg, keymap, opts.start)
+	go ui.CleanPickCopies()
 
 	// Sources are exposed to external apps through FUSE mounts, made as
 	// soon as a network source is opened (other sources: on first use);
@@ -133,6 +134,7 @@ func main() {
 	}
 	m.StopLocalSend()
 	m.DropStagedImage()
+	m.DropPickCopy()
 	mounts.Close()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)

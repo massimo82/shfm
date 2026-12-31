@@ -324,6 +324,10 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return nil
 	case taskMsg:
 		m.handleTaskMsg(msg)
+		if m.quitting {
+			// A file chooser's choice, once copied (see pickcopy.go).
+			return tea.Quit
+		}
 		return m.waitForTaskMsg()
 	case dirSizeMsg:
 		m.handleDirSizeMsg(msg)

@@ -24,6 +24,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	nfsc "github.com/vmware/go-nfs-client/nfs"
@@ -126,11 +127,114 @@ func nfsPath(p string) string {
 	return p
 }
 
+// nfsMaxLinks is how many symlinks nfsResolve follows for one path, as
+// Linux does, before calling them a loop.
+const nfsMaxLinks = 40
+
+// nfsResolve returns p with the symlinks among its folders replaced by
+// what they point to, and p itself too if followLast: NFS servers never
+// follow them, it's up to the client. A last component that doesn't exist
+// is left as it is.
+func nfsResolve(t *nfsc.Target, p string, followLast bool) (string, error) {
+	todo := strings.Split(p, "/")
+	var done []string
+	for links := 0; len(todo) > 0; {
+		name := todo[0]
+		todo = todo[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			done = done[:max(len(done)-1, 0)]
+			continue
+		}
+		last := len(todo) == 0
+		cur := strings.Join(append(done[:len(done):len(done)], name), "/")
+		if last && !followLast {
+			return cur, nil
+		}
+		f, info, err := nfsOpen(t, cur)
+		if err != nil {
+			if last && errors.Is(err, os.ErrNotExist) {
+				return cur, nil
+			}
+			return "", err
+		}
+		if info.Type != nfsc.NF3Lnk {
+			done = append(done, name)
+			continue
+		}
+		if links++; links > nfsMaxLinks {
+			return "", syscall.ELOOP
+		}
+		target, err := f.Readlink()
+		if err != nil {
+			return "", err
+		}
+		if strings.HasPrefix(target, "/") {
+			// Relative to the export, the only root known here.
+			done = nil
+		}
+		todo = append(strings.Split(target, "/"), todo...)
+	}
+	return nfsPath(strings.Join(done, "/")), nil
+}
+
+// nfsOpen opens the object at p, whatever it is, with its attributes.
+func nfsOpen(t *nfsc.Target, p string) (*nfsc.File, *nfsc.Fattr, error) {
+	info, _, err := t.Lookup(p)
+	if err != nil {
+		return nil, nil, err
+	}
+	attr, _ := info.(*nfsc.Fattr)
+	if attr == nil { // the export's root
+		attr = &nfsc.Fattr{Type: nfsc.NF3Dir}
+	}
+	f, err := t.Open(p)
+	return f, attr, err
+}
+
+// nfsAt runs op on path; if that fails because one of its folders is a
+// symlink, once more on the path it leads to.
+func nfsAt[T any](n *NFSFS, path string, op func(t *nfsc.Target, p string) (T, error)) (T, error) {
+	return withTarget(n, func(t *nfsc.Target) (T, error) {
+		p := nfsPath(path)
+		v, err := op(t, p)
+		if errors.Is(err, syscall.ENOTDIR) {
+			if real, rerr := nfsResolve(t, p, false); rerr == nil && real != p {
+				return op(t, real)
+			}
+		}
+		return v, err
+	})
+}
+
+func (n *NFSFS) doAt(path string, op func(t *nfsc.Target, p string) error) error {
+	_, err := nfsAt(n, path, func(t *nfsc.Target, p string) (struct{}, error) { return struct{}{}, op(t, p) })
+	return err
+}
+
+// nfsFollow runs op on what path leads to, if it's a symlink.
+func nfsFollow[T any](n *NFSFS, path string, op func(t *nfsc.Target, p string) (T, error)) (T, error) {
+	return withTarget(n, func(t *nfsc.Target) (T, error) {
+		p := nfsPath(path)
+		info, _, err := t.Lookup(p)
+		attr, _ := info.(*nfsc.Fattr)
+		if errors.Is(err, syscall.ENOTDIR) || (err == nil && attr != nil && attr.Type == nfsc.NF3Lnk) {
+			if p, err = nfsResolve(t, p, true); err != nil {
+				var zero T
+				return zero, err
+			}
+		}
+		return op(t, p)
+	})
+}
+
 func (n *NFSFS) List(path string) ([]Entry, error) {
 	var target *nfsc.Target
-	items, err := withTarget(n, func(t *nfsc.Target) ([]*nfsc.EntryPlus, error) {
+	items, err := nfsFollow(n, path, func(t *nfsc.Target, p string) ([]*nfsc.EntryPlus, error) {
 		target = t
-		return t.ReadDirPlus(nfsPath(path))
+		return t.ReadDirPlus(p)
 	})
 	if err != nil {
 		return nil, err
@@ -169,9 +273,9 @@ func (n *NFSFS) List(path string) ([]Entry, error) {
 
 func (n *NFSFS) Stat(path string) (Entry, error) {
 	var target *nfsc.Target
-	info, err := withTarget(n, func(t *nfsc.Target) (os.FileInfo, error) {
+	info, err := nfsAt(n, path, func(t *nfsc.Target, p string) (os.FileInfo, error) {
 		target = t
-		info, _, err := t.Lookup(nfsPath(path))
+		info, _, err := t.Lookup(p)
 		return info, err
 	})
 	if err != nil {
@@ -195,28 +299,14 @@ func (n *NFSFS) Stat(path string) (Entry, error) {
 	return e, nil
 }
 
-// symlinkTargetIsDir follows the NFS symlink at dir/name and reports
-// whether its target is a directory. Unlike SFTP/local Stat, NFSv3's LOOKUP
-// never follows symlinks on its own (it returns the symlink's own NF3Lnk
-// attributes) — resolving one needs an explicit READLINK for the target
-// text, followed by a second LOOKUP on the resolved path.
-// symlinkTarget returns the attributes of the target of the symlink name
-// in dir.
+// symlinkTarget returns the attributes of what the symlink name in dir
+// leads to: LOOKUP returns the symlink's own, unlike SFTP/local Stat.
 func (n *NFSFS) symlinkTarget(t *nfsc.Target, dir, name string) (os.FileInfo, error) {
-	linkPath := n.Join(dir, name)
-	f, err := t.Open(nfsPath(linkPath))
+	p, err := nfsResolve(t, nfsPath(n.Join(dir, name)), true)
 	if err != nil {
 		return nil, err
 	}
-	target, err := f.Readlink()
-	if err != nil {
-		return nil, err
-	}
-	resolved := target
-	if !strings.HasPrefix(target, "/") {
-		resolved = n.Join(dir, target)
-	}
-	info, _, err := t.Lookup(nfsPath(resolved))
+	_, info, err := nfsOpen(t, p)
 	if err != nil {
 		return nil, err
 	}
@@ -224,15 +314,15 @@ func (n *NFSFS) symlinkTarget(t *nfsc.Target, dir, name string) (os.FileInfo, er
 }
 
 func (n *NFSFS) Mkdir(path string) error {
-	return n.do(func(t *nfsc.Target) error {
-		_, err := t.Mkdir(nfsPath(path), 0o755)
+	return n.doAt(path, func(t *nfsc.Target, p string) error {
+		_, err := t.Mkdir(p, 0o755)
 		return err
 	})
 }
 
 func (n *NFSFS) CreateEmptyFile(path string) error {
-	return n.do(func(t *nfsc.Target) error {
-		_, err := t.Create(nfsPath(path), 0o644)
+	return n.doAt(path, func(t *nfsc.Target, p string) error {
+		_, err := t.Create(p, 0o644)
 		return err
 	})
 }
@@ -242,20 +332,22 @@ func (n *NFSFS) Remove(path string) error {
 	if err != nil {
 		return err
 	}
-	if entry.IsDir {
-		return n.do(func(t *nfsc.Target) error { return t.RemoveAll(nfsPath(path)) })
+	if entry.IsDir && !entry.IsSymlink {
+		return n.doAt(path, func(t *nfsc.Target, p string) error { return t.RemoveAll(p) })
 	}
-	return n.do(func(t *nfsc.Target) error { return t.Remove(nfsPath(path)) })
+	return n.doAt(path, func(t *nfsc.Target, p string) error { return t.Remove(p) })
 }
 
 // Rename renames/moves natively on the server (NFSPROC3_RENAME, patched
 // into third_party/go-nfs-client), replacing an existing destination.
 func (n *NFSFS) Rename(oldPath, newPath string) error {
-	return n.do(func(t *nfsc.Target) error { return t.Rename(nfsPath(oldPath), nfsPath(newPath)) })
+	return n.doAt(oldPath, func(t *nfsc.Target, from string) error {
+		return n.doAt(newPath, func(t *nfsc.Target, to string) error { return t.Rename(from, to) })
+	})
 }
 
 func (n *NFSFS) Open(path string) (io.ReadCloser, error) {
-	f, err := withTarget(n, func(t *nfsc.Target) (*nfsc.File, error) { return t.Open(nfsPath(path)) })
+	f, err := nfsFollow(n, path, func(t *nfsc.Target, p string) (*nfsc.File, error) { return t.Open(p) })
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +355,7 @@ func (n *NFSFS) Open(path string) (io.ReadCloser, error) {
 }
 
 func (n *NFSFS) Create(path string) (io.WriteCloser, error) {
-	f, err := withTarget(n, func(t *nfsc.Target) (*nfsc.File, error) { return t.OpenFile(nfsPath(path), 0o644) })
+	f, err := nfsFollow(n, path, func(t *nfsc.Target, p string) (*nfsc.File, error) { return t.OpenFile(p, 0o644) })
 	if err != nil {
 		return nil, err
 	}
@@ -320,8 +412,7 @@ func (r *nfsRandomFile) Close() error { return r.f.Close() }
 
 // OpenRandom implements RandomAccessOpener.
 func (n *NFSFS) OpenRandom(path string, flag int, perm os.FileMode) (RandomAccessFile, error) {
-	p := nfsPath(path)
-	f, err := withTarget(n, func(t *nfsc.Target) (*nfsc.File, error) {
+	f, err := nfsFollow(n, path, func(t *nfsc.Target, p string) (*nfsc.File, error) {
 		switch {
 		case flag&os.O_CREATE != 0 && flag&os.O_EXCL != 0:
 			if _, _, lerr := t.Lookup(p); lerr == nil {
@@ -354,7 +445,7 @@ func (n *NFSFS) Redial() (FileSystem, error) { return DialNFS(n.opts) }
 // Chmod implements PermissionsEditor (NFSPROC3_SETATTR).
 func (n *NFSFS) Chmod(path string, mode os.FileMode) error {
 	attr := nfsc.Sattr3{Mode: nfsc.SetMode{SetIt: true, Mode: UnixMode(mode)}}
-	return n.do(func(t *nfsc.Target) error { return t.SetAttr(nfsPath(path), attr) })
+	return n.doAt(path, func(t *nfsc.Target, p string) error { return t.SetAttr(p, attr) })
 }
 
 // Chown implements PermissionsEditor; a negative uid or gid is left
@@ -367,7 +458,7 @@ func (n *NFSFS) Chown(path string, uid, gid int) error {
 	if gid >= 0 {
 		attr.GID = nfsc.SetUID{SetIt: true, UID: uint32(gid)}
 	}
-	return n.do(func(t *nfsc.Target) error { return t.SetAttr(nfsPath(path), attr) })
+	return n.doAt(path, func(t *nfsc.Target, p string) error { return t.SetAttr(p, attr) })
 }
 
 // Chtimes implements TimesSetter.
@@ -379,7 +470,7 @@ func (n *NFSFS) Chtimes(path string, atime, mtime time.Time) error {
 	if !mtime.IsZero() {
 		attr.Mtime = nfsc.ClientTime(mtime)
 	}
-	return n.do(func(t *nfsc.Target) error { return t.SetAttr(nfsPath(path), attr) })
+	return n.doAt(path, func(t *nfsc.Target, p string) error { return t.SetAttr(p, attr) })
 }
 
 // Space implements SpaceReporter (NFSPROC3_FSSTAT).

@@ -126,6 +126,37 @@ func Copy(items []Item, destFS vfs.FileSystem, destDir string, prog *Progress) *
 	return res
 }
 
+// CopyAs copies each of items to exactly the path of destFS at the same
+// index in dests, overwriting what's there. Unlike Copy, it stops at the
+// first error: it's for copies that are only useful complete.
+func CopyAs(items []Item, destFS vfs.FileSystem, dests []string, prog *Progress) *Result {
+	res := &Result{}
+	m := startMeter(prog, items)
+	defer m.finish()
+	for i, it := range items {
+		if prog.cancelled() {
+			res.Cancelled = true
+			break
+		}
+		err := copyRecursive(it.FS, it.Path, destFS, dests[i], m, prog.cancelled)
+		if errors.Is(err, errCancelled) {
+			res.Cancelled = true
+			break
+		}
+		if err != nil {
+			err = fmt.Errorf("copying %q: %w", it.Path, err)
+			res.Errors = append(res.Errors, err)
+		} else {
+			res.Done++
+		}
+		prog.report(i+1, len(items), it.FS.Base(it.Path), err)
+		if err != nil {
+			break
+		}
+	}
+	return res
+}
+
 // Move moves every item into destDir. If source and destination are on the
 // same backend, it first tries a native Rename (instantaneous); otherwise
 // (or if the backend doesn't support it) it falls back to copy followed by

@@ -109,3 +109,7 @@ func unescapeMount(s string) string {
 	}
 	return b.String()
 }
+
+// DiskUsage returns the size of the filesystem holding path and the space
+// free on it, in bytes; zeros if unknown.
+func DiskUsage(path string) (total, free uint64) { return diskUsage(path) }

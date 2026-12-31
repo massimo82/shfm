@@ -46,6 +46,7 @@ const (
 	TaskEject
 	TaskStageImage
 	TaskWriteImage
+	TaskPickCopy
 )
 
 func (k TaskKind) String() string {
@@ -76,6 +77,8 @@ func (k TaskKind) String() string {
 		return "Extract image"
 	case TaskWriteImage:
 		return "Write image"
+	case TaskPickCopy:
+		return "Copy for the application"
 	default:
 		return "Task"
 	}

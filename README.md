@@ -1295,9 +1295,22 @@ doesn't tell (a PDF saved without extension is listed under "PDF"; see
 sources, where reading every file listed would cost too much. A type
 includes its subtypes: a "Text" filter lists C sources and Markdown too.
 
-Only local folders can be chosen: an application given a file on a
-network source's FUSE mount would lose it as soon as shfm exits. The keys
-are configurable like every other (`pick-accept`, `pick-filter`,
+Files to open or upload can be chosen on any source — SMB, NFS, SFTP, a
+phone, a cloud account: shfm copies them to a temporary folder, showing
+the progress (`c` cancels), then hands the copies to the application,
+which couldn't reach the source any more once shfm exits. The copies:
+
+- go to `/tmp`, or to `/var/tmp` when they'd take more than half of the
+  space free there;
+- are read-only: changes made to one wouldn't reach the original. To edit
+  a remote file, open it from shfm itself;
+- are deleted the first time shfm starts more than 24 hours later, since
+  nothing tells when the application is done with them.
+
+Folders, and where to save, can only be local: what the application writes
+to a copy would never reach the source.
+
+The keys are configurable like every other (`pick-accept`, `pick-filter`,
 `pick-options` in `keybindings.conf`).
 
 ## Keyboard shortcuts

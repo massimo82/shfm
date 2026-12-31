@@ -10,6 +10,7 @@ import (
 	"io"
 	"math/rand"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -44,6 +45,11 @@ func init() {
 
 type Client struct {
 	*tcpTransport
+
+	// callMu makes Call safe for concurrent use (local change for shfm):
+	// replies are read in the order of the requests, so a call must have
+	// its reply before the next one is sent.
+	callMu sync.Mutex
 }
 
 func DialTCP(network string, ldr *net.TCPAddr, addr string) (*Client, error) {
@@ -62,7 +68,7 @@ func DialTCP(network string, ldr *net.TCPAddr, addr string) (*Client, error) {
 		wc: conn,
 	}
 
-	return &Client{t}, nil
+	return &Client{tcpTransport: t}, nil
 }
 
 type message struct {
@@ -72,6 +78,9 @@ type message struct {
 }
 
 func (c *Client) Call(call interface{}) (io.ReadSeeker, error) {
+	c.callMu.Lock()
+	defer c.callMu.Unlock()
+
 	retries := 1
 
 	msg := &message{

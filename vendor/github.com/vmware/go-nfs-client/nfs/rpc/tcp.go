@@ -37,17 +37,26 @@ func (t *tcpTransport) recv() (io.ReadSeeker, error) {
 		t.wc.SetReadDeadline(deadline)
 	}
 
-	var hdr uint32
-	if err := binary.Read(t.r, binary.BigEndian, &hdr); err != nil {
-		return nil, err
-	}
+	// A reply may be split in several fragments, the last one marked by the
+	// top bit of its header (RFC 5531, section 11; local change for shfm:
+	// upstream took each fragment for a whole reply).
+	var buf []byte
+	for {
+		var hdr uint32
+		if err := binary.Read(t.r, binary.BigEndian, &hdr); err != nil {
+			return nil, err
+		}
 
-	buf := make([]byte, hdr&0x7fffffff)
-	if _, err := io.ReadFull(t.r, buf); err != nil {
-		return nil, err
-	}
+		start := len(buf)
+		buf = append(buf, make([]byte, hdr&0x7fffffff)...)
+		if _, err := io.ReadFull(t.r, buf[start:]); err != nil {
+			return nil, err
+		}
 
-	return bytes.NewReader(buf), nil
+		if hdr&0x80000000 != 0 {
+			return bytes.NewReader(buf), nil
+		}
+	}
 }
 
 func (t *tcpTransport) Write(buf []byte) (int, error) {

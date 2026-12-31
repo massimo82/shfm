@@ -37,6 +37,13 @@ func NewTarget(addr string, auth rpc.Auth, fh []byte, dirpath string) (*Target, 
 		return nil, err
 	}
 
+	return NewTargetClient(client, auth, fh, dirpath)
+}
+
+// NewTargetClient is NewTarget on a connection to the NFS service already
+// open (local addition for shfm: its tests run a server without a
+// portmapper).
+func NewTargetClient(client *rpc.Client, auth rpc.Auth, fh []byte, dirpath string) (*Target, error) {
 	vol := &Target{
 		Client:  client,
 		auth:    auth,
@@ -50,7 +57,7 @@ func NewTarget(addr string, auth rpc.Auth, fh []byte, dirpath string) (*Target, 
 	}
 
 	vol.fsinfo = fsinfo
-	util.Debugf("%s:%s fsinfo=%#v", addr, dirpath, fsinfo)
+	util.Debugf("%s fsinfo=%#v", dirpath, fsinfo)
 
 	return vol, nil
 }
